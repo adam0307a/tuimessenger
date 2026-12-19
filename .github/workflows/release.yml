@@ -135,7 +135,7 @@ jobs:
           name: windows-amd64
       - name: run
         run: |
-          unzip -q tuimessenger_*_windows_amd64.zip
+          7z x -y -bso0 tuimessenger_*_windows_amd64.zip
           exe=$(ls tuimessenger_*_windows_amd64/tuimessenger.exe)
           "$exe" version
           if [ -n "$VERSION" ]; then "$exe" version | grep -q "^tuimessenger $VERSION "; fi
