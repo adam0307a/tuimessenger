@@ -1,14 +1,14 @@
 # Installs tuimessenger on Windows from its GitHub releases, in PowerShell:
 #   irm https://raw.githubusercontent.com/whyyor/tuimessenger/main/install.ps1 | iex
 # $env:TUIMESSENGER_VERSION = 'v0.1.0' picks a release (default: the latest); $env:TUIMESSENGER_INSTALL_DIR where
-# tuimessenger.exe goes (default: %LOCALAPPDATA%\Programs\tuimessenger); $env:TUIMESSENGER_REPO installs from a fork
-# (default: whyyor/tuimessenger). No admin. Run it again to update; delete the folder to uninstall.
+# tuimessenger.exe goes (default: %LOCALAPPDATA%\Programs\tuimessenger). No admin. Run it again to update; delete the
+# folder to uninstall.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest's progress bar makes downloads much slower in 5.1
 # Windows PowerShell 5.1 may still default to TLS 1.0, which GitHub refuses.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$repo = if ($env:TUIMESSENGER_REPO) { $env:TUIMESSENGER_REPO } else { 'whyyor/tuimessenger' }
+$repo = 'whyyor/tuimessenger'
 $dir = if ($env:TUIMESSENGER_INSTALL_DIR) { $env:TUIMESSENGER_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\tuimessenger' }
 
 function Fail($msg) {
@@ -23,31 +23,34 @@ if ($arch -ne 'AMD64' -and $arch -ne 'ARM64') {
 	Fail "no build for $arch CPUs; see https://github.com/$repo#building"
 }
 
+# The latest release's files are under releases/latest/download: no API call, so no rate limit. Its checksums name
+# the Windows zip, and that name carries the version.
 $tag = $env:TUIMESSENGER_VERSION
-if (-not $tag) {
-	try {
-		$tag = (Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/$repo/releases/latest").tag_name
-	} catch {
-		Fail "couldn't find the latest release of $repo ($($_.Exception.Message))"
-	}
-}
-$name = "tuimessenger_${tag}_windows_amd64"
-$base = "https://github.com/$repo/releases/download/$tag"
+$base = if ($tag) { "https://github.com/$repo/releases/download/$tag" } else { "https://github.com/$repo/releases/latest/download" }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("tuimessenger-install-" + [Guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
+	try {
+		Invoke-WebRequest -UseBasicParsing "$base/checksums.txt" -OutFile (Join-Path $tmp 'checksums.txt')
+	} catch {
+		Fail "couldn't download $base/checksums.txt ($($_.Exception.Message))"
+	}
+	$line = Get-Content (Join-Path $tmp 'checksums.txt') |
+		Where-Object { $_ -match '^([0-9a-fA-F]{64})\s+\*?(tuimessenger_(v[0-9A-Za-z.+-]+)_windows_amd64)\.zip$' } |
+		Select-Object -First 1
+	if (-not $line) { Fail "this release has no Windows build" }
+	$null = $line -match '^([0-9a-fA-F]{64})\s+\*?(tuimessenger_(v[0-9A-Za-z.+-]+)_windows_amd64)\.zip$'
+	$want, $name = $Matches[1].ToLower(), $Matches[2]
+	if ($tag -and $Matches[3] -ne $tag) { Fail "the $tag checksums are for $($Matches[3])" }
+	$tag = $Matches[3]
+
 	Write-Host "Downloading tuimessenger $tag for Windows..."
 	try {
 		Invoke-WebRequest -UseBasicParsing "$base/$name.zip" -OutFile (Join-Path $tmp "$name.zip")
-		Invoke-WebRequest -UseBasicParsing "$base/checksums.txt" -OutFile (Join-Path $tmp 'checksums.txt')
 	} catch {
-		Fail "$tag has no Windows build in $repo ($($_.Exception.Message))"
+		Fail "couldn't download $name.zip ($($_.Exception.Message))"
 	}
-
-	$line = Get-Content (Join-Path $tmp 'checksums.txt') | Where-Object { $_ -match "\s$([regex]::Escape("$name.zip"))$" }
-	if (-not $line) { Fail "no checksum for $name.zip" }
-	$want = ($line -split '\s+')[0].ToLower()
 	$got = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp "$name.zip")).Hash.ToLower()
 	if ($got -ne $want) { Fail "checksum mismatch for $name.zip (got $got, want $want)" }
 
@@ -63,12 +66,21 @@ try {
 	Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 
-# On the user's PATH (not the machine's: no admin), for new terminals; and in this one.
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-$parts = @($userPath -split ';' | Where-Object { $_ })
-if ($parts -notcontains $dir) {
-	[Environment]::SetEnvironmentVariable('Path', (($parts + $dir) -join ';'), 'User')
-	Write-Host "Added $dir to your PATH (new terminals will have it)."
+# On the user's PATH (not the machine's: no admin), for new terminals; and in this one. Read and written raw in the
+# registry: [Environment] would expand entries like %USERPROFILE%\bin and store them expanded for good.
+$envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+try {
+	$userPath = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+	$parts = @($userPath -split ';' | Where-Object { $_ })
+	if ($parts -notcontains $dir) {
+		$envKey.SetValue('Path', (($parts + $dir) -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+		# Setting a variable through [Environment] tells running programs (Explorer) that the environment changed.
+		[Environment]::SetEnvironmentVariable('TUIMESSENGER_INSTALLING', '1', 'User')
+		[Environment]::SetEnvironmentVariable('TUIMESSENGER_INSTALLING', $null, 'User')
+		Write-Host "Added $dir to your PATH (new terminals will have it)."
+	}
+} finally {
+	$envKey.Close()
 }
 if (($env:Path -split ';') -notcontains $dir) { $env:Path = "$env:Path;$dir" }
 

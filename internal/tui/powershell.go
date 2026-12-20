@@ -60,9 +60,18 @@ func psEncode(script string) string {
 // powershell runs a script with Windows PowerShell (STA, which the clipboard and dialogs need) and returns stdout;
 // stderr stays out of the screen (it's in the *exec.ExitError).
 var powershell = func(script string, env ...string) ([]byte, error) {
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", psEncode(script))
+	cmd := exec.Command(powershellExe(), "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", psEncode(script))
 	cmd.Env = append(os.Environ(), env...)
 	return cmd.Output()
+}
+
+// powershellExe is Windows PowerShell where Windows keeps it, not whatever powershell.exe comes first on PATH.
+func powershellExe() string {
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = `C:\Windows`
+	}
+	return filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 }
 
 // psLines splits PowerShell's output into non-empty lines (it ends them with \r\n).

@@ -23,7 +23,11 @@ var backslashEscapes = runtime.GOOS != "windows"
 // shell-escaped spaces, surrounding quotes, and ~.
 func cleanDroppedPath(path string) string {
 	path = strings.TrimSpace(path)
-	path = strings.Trim(path, `"'`)
+	if backslashEscapes {
+		path = strings.Trim(path, `"'`)
+	} else {
+		path = strings.Trim(path, `"`) // Windows quotes with " only; ' is part of names (O'Brien)
+	}
 	if backslashEscapes {
 		path = strings.ReplaceAll(path, `\ `, " ")
 	}
@@ -57,7 +61,7 @@ func splitShellWords(text string) []string {
 			escaped, inWord = true, true
 		case quote != 0 && r == quote:
 			quote = 0
-		case quote == 0 && (r == '\'' || r == '"'):
+		case quote == 0 && (r == '"' || r == '\'' && backslashEscapes):
 			quote, inWord = r, true
 		case quote == 0 && (r == ' ' || r == '\t' || r == '\n'):
 			if inWord {

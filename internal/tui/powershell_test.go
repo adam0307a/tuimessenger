@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -48,5 +49,12 @@ func TestPowerShellRoundTrip(t *testing.T) {
 	}
 	if got := psLines(out); len(got) != 1 || got[0] != "çğış ok" {
 		t.Errorf("got %q, want [\"çğış ok\"]", got)
+	}
+}
+
+func TestPowershellExe(t *testing.T) {
+	t.Setenv("SystemRoot", filepath.Join("X:", "Win"))
+	if got, want := powershellExe(), filepath.Join("X:", "Win", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"); got != want {
+		t.Errorf("powershellExe = %q, want %q", got, want)
 	}
 }

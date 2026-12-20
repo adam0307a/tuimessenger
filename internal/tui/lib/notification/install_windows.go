@@ -8,8 +8,10 @@ import "golang.org/x/sys/windows/registry"
 const (
 	appID       = "tuimessenger"
 	displayName = "tuimessenger"
-	aumidKey    = `Software\Classes\AppUserModelId\` + appID
 )
+
+// aumidKey is where appID is registered; tests use their own.
+var aumidKey = `Software\Classes\AppUserModelId\` + appID
 
 // NotifiersUpToDate reports whether appID is registered for this user.
 func NotifiersUpToDate() bool {

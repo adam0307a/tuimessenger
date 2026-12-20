@@ -94,4 +94,13 @@ func TestSplitShellWordsWindows(t *testing.T) {
 	if got := cleanDroppedPath(`"C:\Users\Adem\a\ b.png"`); got != `C:\Users\Adem\a\ b.png` {
 		t.Errorf("cleanDroppedPath = %q", got)
 	}
+	// An apostrophe is part of a Windows name, not a quote.
+	got = splitShellWords(`C:\Users\O'Brien\a.png "C:\Users\O'Brien\My Pics\b.png" C:\x\it's.pdf`)
+	want = []string{`C:\Users\O'Brien\a.png`, `C:\Users\O'Brien\My Pics\b.png`, `C:\x\it's.pdf`}
+	if !slices.Equal(got, want) {
+		t.Errorf("splitShellWords = %q, want %q", got, want)
+	}
+	if got := cleanDroppedPath(`C:\x\'quoted'.png`); got != `C:\x\'quoted'.png` {
+		t.Errorf("cleanDroppedPath = %q", got)
+	}
 }
