@@ -182,3 +182,46 @@ func TestKittyPlaceholdersPassThrough(t *testing.T) {
 		t.Errorf("kitty cell became %q, %d sixels, %d locks", m, len(*calls), len(real.locked))
 	}
 }
+
+// twoCopies draws image id twice, 4×2 cells at each of at.
+type twoCopies struct {
+	id uint32
+	at [2][2]int
+}
+
+func (c *twoCopies) Draw(screen mauview.Screen) {
+	screen.Clear()
+	style := tcell.StyleDefault.Foreground(tcell.NewRGBColor(int32(c.id>>16&0xff), int32(c.id>>8&0xff), int32(c.id&0xff)))
+	for _, at := range c.at {
+		for row := 0; row < 2; row++ {
+			for col := 0; col < 4; col++ {
+				screen.SetContent(at[0]+col, at[1]+row, messages.Placeholder, []rune{diacritic(row), diacritic(col)}, style)
+			}
+		}
+	}
+}
+func (c *twoCopies) OnKeyEvent(mauview.KeyEvent) bool     { return false }
+func (c *twoCopies) OnPasteEvent(mauview.PasteEvent) bool { return false }
+func (c *twoCopies) OnMouseEvent(mauview.MouseEvent) bool { return false }
+
+// The same image twice on screen (a sticker sent again) draws both copies, not neither.
+func TestSixelSameImageTwice(t *testing.T) {
+	for name, at := range map[string][2][2]int{
+		"stacked":      {{2, 1}, {2, 5}},
+		"side by side": {{1, 1}, {8, 1}},
+		"touching":     {{2, 1}, {2, 3}},
+	} {
+		calls := withFakeSixels(t)
+		real := &lockingScreen{fakeScreen: newFakeScreen(20, 10), locked: map[[2]int]bool{}}
+		frame(newBufferedRoot(&twoCopies{id: 9, at: at}), real)
+		if len(*calls) != 2 {
+			t.Errorf("%s: drew %+v, want both copies", name, *calls)
+			continue
+		}
+		for i, c := range *calls {
+			if want := (sixelCall{at[i][0], at[i][1], 0, 0, 4, 2}); c != want {
+				t.Errorf("%s: copy %d drawn as %+v, want %+v", name, i, c, want)
+			}
+		}
+	}
+}

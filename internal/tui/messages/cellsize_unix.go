@@ -9,8 +9,10 @@ import "golang.org/x/sys/unix"
 func sixelCellSize() (w, h int) {
 	if tty := kittyTTYFile(); tty != nil {
 		if ws, err := unix.IoctlGetWinsize(int(tty.Fd()), unix.TIOCGWINSZ); err == nil &&
-			ws.Col > 0 && ws.Row > 0 && ws.Xpixel > 0 && ws.Ypixel > 0 {
-			return int(ws.Xpixel) / int(ws.Col), int(ws.Ypixel) / int(ws.Row)
+			ws.Col > 0 && ws.Row > 0 {
+			if w, h := int(ws.Xpixel)/int(ws.Col), int(ws.Ypixel)/int(ws.Row); w > 0 && h > 0 {
+				return w, h
+			}
 		}
 	}
 	return 10, 20

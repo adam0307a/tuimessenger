@@ -100,17 +100,31 @@ func SixelUsable(protocolPref string) bool {
 
 // sixelImage is a message image ready to draw: scaled to its cell box and reduced to a palette.
 type sixelImage struct {
+	img          *kittyImage
 	cols, rows   int
 	cellW, cellH int
 	pix          *image.Paletted // index transparentIndex is see-through
 	full         []byte          // the whole image as sixel data, made on first use
+	used         uint64          // sixelUses when last drawn or placed
 }
 
-const transparentIndex = 255
+const (
+	transparentIndex = 255
+	// maxSixelImages prepared images are kept; the one unused longest is dropped, and fetched again if it shows.
+	maxSixelImages = 32
+)
+
+type sixelSize struct{ cols, rows int }
 
 var (
-	sixelLock   sync.Mutex
-	sixelImages = map[uint32]*sixelImage{}
+	sixelLock    sync.Mutex
+	sixelImages  = map[uint32]*sixelImage{}
+	sixelPending = map[uint32]sixelSize{} // being prepared in the background, at this size
+	sixelFailed  = map[uint32]bool{}      // couldn't be decoded: shown as text
+	sixelUses    uint64
+	// sixelSlots bounds how many images are prepared at once: it's heavy (≈100 ms for a chat image).
+	sixelSlots = make(chan struct{}, 2)
+	sixelJobs  sync.WaitGroup
 	// sixelScreenLost is set when the terminal's screen was taken over (mpv, yazi) or cleared: every image is drawn
 	// again.
 	sixelScreenLost atomic.Bool
@@ -121,35 +135,111 @@ func TakeSixelScreenLost() bool {
 	return sixelScreenLost.Swap(false)
 }
 
-// sixelEnsure prepares the image for a cols×rows cell box: the sixel counterpart of kittyEnsurePlaced. False when
-// it needs the PNG and doesn't have it; the caller then fetches the preview again.
+// sixelEnsure gets the image ready for a cols×rows cell box: the sixel counterpart of kittyEnsurePlaced. Preparing
+// it runs in the background, never in Draw; its cells stay blank until it's ready and a render draws it. False when
+// it needs the PNG and doesn't have it (the caller fetches the preview again) or the image can't be decoded.
 func sixelEnsure(img *kittyImage, pngData []byte, cols, rows int) bool {
+	size := sixelSize{cols, rows}
 	sixelLock.Lock()
-	s := sixelImages[img.id]
-	sixelLock.Unlock()
-	if s != nil && s.cols == cols && s.rows == rows {
+	if s := sixelImages[img.id]; s != nil && s.cols == cols && s.rows == rows {
+		sixelUses++
+		s.used = sixelUses
+		sixelLock.Unlock()
+		return true
+	}
+	if sixelFailed[img.id] {
+		sixelLock.Unlock()
+		return false
+	}
+	if pending, ok := sixelPending[img.id]; ok && pending == size {
+		sixelLock.Unlock()
 		return true
 	}
 	if len(pngData) == 0 {
+		sixelLock.Unlock()
 		kittyLock.Lock()
 		img.transmitted = false // a new size needs the picture again
 		kittyLock.Unlock()
 		return false
 	}
-	src, err := png.Decode(bytes.NewReader(pngData))
-	if err != nil {
-		debug.Print("Failed to decode image for sixel:", err)
-		return false
-	}
-	cellW, cellH := sixelCellSize()
-	pix := sixelPalettize(imaging.Resize(src, cols*cellW, rows*cellH, imaging.Lanczos))
-	sixelLock.Lock()
-	sixelImages[img.id] = &sixelImage{cols: cols, rows: rows, cellW: cellW, cellH: cellH, pix: pix}
+	delete(sixelImages, img.id) // the old size mustn't be drawn into the new box
+	sixelPending[img.id] = size
 	sixelLock.Unlock()
 	kittyLock.Lock()
-	img.transmitted, img.placedCols, img.placedRows = true, cols, rows
+	img.transmitted = true // we hold the picture now: Draw mustn't fetch it again meanwhile
 	kittyLock.Unlock()
+	sixelJobs.Go(func() { prepareSixel(img, pngData, size) })
 	return true
+}
+
+// sixelScale turns a PNG into the paletted picture for a w×h pixel box. Swapped in tests.
+var sixelScale = func(pngData []byte, w, h int) (*image.Paletted, error) {
+	src, err := png.Decode(bytes.NewReader(pngData))
+	if err != nil {
+		return nil, err
+	}
+	return sixelPalettize(imaging.Resize(src, w, h, imaging.Lanczos)), nil
+}
+
+// prepareSixel scales and palettizes an image in the background, then asks for a render to draw it.
+func prepareSixel(img *kittyImage, pngData []byte, size sixelSize) {
+	sixelSlots <- struct{}{}
+	defer func() { <-sixelSlots }()
+	cellW, cellH := sixelCellSize()
+	pix, err := func() (pix *image.Paletted, err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				err = fmt.Errorf("panic: %v", p)
+			}
+		}()
+		return sixelScale(pngData, size.cols*cellW, size.rows*cellH)
+	}()
+	var dropped []*kittyImage
+	sixelLock.Lock()
+	if sixelPending[img.id] != size {
+		sixelLock.Unlock()
+		return // another size was asked for meanwhile; its own job finishes it
+	}
+	delete(sixelPending, img.id)
+	if err != nil {
+		sixelFailed[img.id] = true
+	} else {
+		sixelUses++
+		sixelImages[img.id] = &sixelImage{img: img, cols: size.cols, rows: size.rows, cellW: cellW, cellH: cellH,
+			pix: pix, used: sixelUses}
+		dropped = evictSixels()
+	}
+	sixelLock.Unlock()
+	kittyLock.Lock()
+	if err != nil {
+		img.transmitted = false
+	} else {
+		img.placedCols, img.placedRows = size.cols, size.rows
+	}
+	for _, d := range dropped {
+		d.transmitted, d.placedCols, d.placedRows = false, 0, 0 // fetched again if it's shown
+	}
+	kittyLock.Unlock()
+	if err != nil {
+		debug.Print("Failed to prepare image for sixel:", err)
+	}
+	RequestRender()
+}
+
+// evictSixels drops the images unused longest past maxSixelImages; sixelLock is held.
+func evictSixels() (dropped []*kittyImage) {
+	for len(sixelImages) > maxSixelImages {
+		var oldest uint32
+		least := ^uint64(0)
+		for id, s := range sixelImages {
+			if s.used < least {
+				oldest, least = id, s.used
+			}
+		}
+		dropped = append(dropped, sixelImages[oldest].img)
+		delete(sixelImages, oldest)
+	}
+	return dropped
 }
 
 // graphicsEnsurePlaced gets an image ready for the protocol in use.
@@ -197,6 +287,8 @@ func WriteSixel(x, y int, id uint32, col0, row0, cols, rows int) bool {
 	s := sixelImages[id]
 	var data []byte
 	if s != nil {
+		sixelUses++
+		s.used = sixelUses
 		crop := image.Rect(col0*s.cellW, row0*s.cellH, (col0+cols)*s.cellW, (row0+rows)*s.cellH).Intersect(s.pix.Bounds())
 		if crop == s.pix.Bounds() {
 			if s.full == nil {

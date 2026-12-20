@@ -241,10 +241,15 @@ func (fb *frameBuffer) placeSixels() {
 	type block struct {
 		minX, minY, maxX, maxY int
 		dx, dy, n              int
-		ok                     bool
 	}
-	var blocks map[uint32]*block
-	var order []uint32
+	// The same image can be on screen twice (a sticker sent again): each copy is its own block, told apart by where
+	// the image's first cell would be.
+	type blockKey struct {
+		id     uint32
+		dx, dy int
+	}
+	var blocks map[blockKey]*block
+	var order []blockKey
 	clear(fb.imageCell)
 	for i := range fb.cells {
 		c := &fb.cells[i]
@@ -259,22 +264,22 @@ func (fb *frameBuffer) placeSixels() {
 			continue
 		}
 		if blocks == nil {
-			blocks = map[uint32]*block{}
+			blocks = map[blockKey]*block{}
 		}
-		b := blocks[id]
+		key := blockKey{id, x - col, y - row}
+		b := blocks[key]
 		if b == nil {
-			b = &block{minX: x, minY: y, maxX: x, maxY: y, dx: x - col, dy: y - row, ok: true}
-			blocks[id] = b
-			order = append(order, id)
+			b = &block{minX: x, minY: y, maxX: x, maxY: y, dx: key.dx, dy: key.dy}
+			blocks[key] = b
+			order = append(order, key)
 		}
 		b.minX, b.minY, b.maxX, b.maxY = min(b.minX, x), min(b.minY, y), max(b.maxX, x), max(b.maxY, y)
-		b.ok = b.ok && x-col == b.dx && y-row == b.dy
 		b.n++
 	}
-	for _, id := range order {
-		b := blocks[id]
+	for _, key := range order {
+		b, id := blocks[key], key.id
 		cols, rows := b.maxX-b.minX+1, b.maxY-b.minY+1
-		if !b.ok || b.n != cols*rows || b.maxY >= fb.h-1 {
+		if b.n != cols*rows || b.maxY >= fb.h-1 {
 			continue
 		}
 		p := sixelPlacement{id: id, x: b.minX, y: b.minY, col0: b.minX - b.dx, row0: b.minY - b.dy, cols: cols, rows: rows}
