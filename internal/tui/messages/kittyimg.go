@@ -88,7 +88,7 @@ func kittyTTYFile() *os.File {
 
 // KittyUsable reports whether the full-screen viewer can draw with kitty graphics for this image_protocol setting.
 func KittyUsable(protocolPref string) bool {
-	return graphicsFor(protocolPref) == graphicsKitty
+	return viewerGraphics(protocolPref) == graphicsKitty
 }
 
 // kittyUsable reports whether placeholder rendering should be used at all: kitty graphics, or sixels drawn over the

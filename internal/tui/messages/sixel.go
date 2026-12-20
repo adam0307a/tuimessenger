@@ -46,26 +46,46 @@ var activeGraphics atomic.Int32
 
 // graphicsFor picks the protocol for the image_protocol setting.
 func graphicsFor(protocolPref string) graphics {
-	g := graphicsNone
-	switch protocolPref {
-	case "kitty":
-		if kittyTTYFile() != nil {
-			g = graphicsKitty
-		}
-	case "sixel":
-		if kittyTTYFile() != nil {
-			g = graphicsSixel
-		}
-	case "ansi", "off":
-	default:
-		if kittyTerminalSupported && kittyTTYFile() != nil {
-			g = graphicsKitty
-		} else if sixelTerminalSupported && kittyTTYFile() != nil {
-			g = graphicsSixel
-		}
-	}
+	g := terminalGraphics(protocolPref)
 	activeGraphics.Store(int32(g))
 	return g
+}
+
+// terminalGraphics is graphicsFor without making it the protocol in use.
+func terminalGraphics(protocolPref string) graphics {
+	return pickGraphics(protocolPref, kittyTTYFile() != nil, kittyTerminalSupported, sixelTerminalSupported)
+}
+
+// pickGraphics chooses the protocol for a setting and what the terminal can do.
+func pickGraphics(protocolPref string, tty, kitty, sixel bool) graphics {
+	switch {
+	case !tty:
+		return graphicsNone
+	case protocolPref == "kitty":
+		return graphicsKitty
+	case protocolPref == "sixel":
+		return graphicsSixel
+	case protocolPref == "ansi" || protocolPref == "off":
+		return graphicsNone
+	case kitty:
+		return graphicsKitty
+	case sixel:
+		return graphicsSixel
+	}
+	return graphicsNone
+}
+
+// viewerGraphics is what the full-screen viewer draws with: the setting's protocol, or what the terminal can do
+// when the setting keeps inline images plain (ansi, off). It doesn't change the protocol in use.
+func viewerGraphics(protocolPref string) graphics {
+	return pickViewerGraphics(protocolPref, kittyTTYFile() != nil, kittyTerminalSupported, sixelTerminalSupported)
+}
+
+func pickViewerGraphics(protocolPref string, tty, kitty, sixel bool) graphics {
+	if g := pickGraphics(protocolPref, tty, kitty, sixel); g != graphicsNone {
+		return g
+	}
+	return pickGraphics("auto", tty, kitty, sixel)
 }
 
 // SixelActive reports whether images are drawn as sixels, so the frame buffer turns placeholders into sixels.
@@ -75,7 +95,7 @@ func SixelActive() bool {
 
 // SixelUsable reports whether the full-screen viewer can draw with sixels for this image_protocol setting.
 func SixelUsable(protocolPref string) bool {
-	return graphicsFor(protocolPref) == graphicsSixel
+	return viewerGraphics(protocolPref) == graphicsSixel
 }
 
 // sixelImage is a message image ready to draw: scaled to its cell box and reduced to a palette.
