@@ -53,8 +53,8 @@ func (view *RoomView) PreviewImage(msg *messages.FileMessage) {
 	// Pixel size lets the image fill the window sharply; without it, assume
 	// the usual 1:2 cell shape.
 	cellW, cellH := 10, 20
-	if xpixel > 0 && ypixel > 0 {
-		cellW, cellH = xpixel/termCols, ypixel/termRows
+	if w, h := xpixel/termCols, ypixel/termRows; w > 0 && h > 0 {
+		cellW, cellH = w, h
 	}
 	pngData, w, h, err := messages.FullscreenPNG(data, termCols*cellW, termRows*cellH)
 	if err != nil {
@@ -97,11 +97,17 @@ func (view *RoomView) previewSixel(msg *messages.FileMessage) {
 		view.parent.parent.Render()
 		return
 	}
+	out, err := messages.FullscreenSixel(data, termCols, termRows)
+	if err != nil {
+		view.AddServiceMessage("Can't display that image: %v", err)
+		view.parent.parent.Render()
+		return
+	}
 	fd := int(os.Stdin.Fd())
 	view.parent.parent.app.Suspend(func() {
 		restore := enableVT(os.Stdout)
 		defer restore()
-		if err := messages.WriteFullscreenSixel(os.Stdout, data, termCols, termRows); err != nil {
+		if _, err := os.Stdout.Write(out); err != nil {
 			debug.Print("Failed to draw image viewer:", err)
 		}
 		if state, err := term.MakeRaw(fd); err == nil {

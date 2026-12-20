@@ -7,7 +7,6 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
-	"io"
 	"os"
 	"runtime"
 	"sort"
@@ -334,12 +333,13 @@ func EraseCells(runs []CellRun) {
 	}
 }
 
-// WriteFullscreenSixel is WriteFullscreen for sixel terminals: the image fitted into the window, centred in a
-// cleared alternate screen. The last row stays free: a sixel reaching it would scroll the screen.
-func WriteFullscreenSixel(w io.Writer, data []byte, termCols, termRows int) error {
-	src, _, err := image.Decode(bytes.NewReader(data))
+// FullscreenSixel is the full-screen viewer's output for sixel terminals: the image fitted into the window, centred
+// in a cleared alternate screen. The last row stays free: a sixel reaching it would scroll the screen. Made before
+// the chat steps aside, so a picture that can't be shown never leaves an empty screen.
+func FullscreenSixel(data []byte, termCols, termRows int) ([]byte, error) {
+	src, err := decodeAnyImage(data)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cellW, cellH := sixelCellSize()
 	rows := max(termRows-1, 1)
@@ -349,10 +349,9 @@ func WriteFullscreenSixel(w io.Writer, data []byte, termCols, termRows int) erro
 	cols, imgRows := (b.Dx()+cellW-1)/cellW, (b.Dy()+cellH-1)/cellH
 	var buf bytes.Buffer
 	buf.WriteString("\x1b[?1049h\x1b[?25l\x1b[2J")
-	fmt.Fprintf(&buf, "\x1b[%d;%dH", (rows-imgRows)/2+1, (termCols-cols)/2+1)
+	fmt.Fprintf(&buf, "\x1b[%d;%dH", max((rows-imgRows)/2, 0)+1, max((termCols-cols)/2, 0)+1)
 	buf.Write(encodeSixel(pix, b))
-	_, err = w.Write(buf.Bytes())
-	return err
+	return buf.Bytes(), nil
 }
 
 // sixelPalettize reduces an image to at most 255 colours (median cut, Floyd–Steinberg dithering); mostly
